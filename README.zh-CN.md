@@ -37,6 +37,8 @@ python docker/deploy.py up --model-repo LumineResearch/Lumine2 --panel
 
 将客户端的 `MODEL_API_URL` 设为 `http://127.0.0.1:8000/v1/chat/completions`，再打开 `http://127.0.0.1:8013/` 查看面板。用 `--port` 和 `--panel-port` 调整两个本地端口。
 
+Lumine2 Desktop 可以通过手动地址连接这个推理服务。 [桌面端接入方法](docs/integrations.md#lumine2-desktop)
+
 有多张显卡时，用一个 `--gpu GPU-UUID` 指定单卡，或为支持的双卡组合传两次 `--gpu` 启用 TP=2。面板默认展示固定上游版本的提示词。用 `--rules-dir "客户端的 prompts/games 目录"` 可以直接查看自己的规则。
 
 如果已有兼容的本地 SASH 镜像，希望复用其大体积依赖，可在首次启动时加 `--runtime-image 已有镜像名`。此构建会核对已安装的依赖版本，并把固定版本的 SASH 源码复制到新镜像。普通构建使用 NVIDIA CUDA 基础镜像和项目固定的依赖。

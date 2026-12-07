@@ -1,8 +1,18 @@
-# Client integration ideas / 客户端接入设想
+# Client integration / 客户端接入
 
-**Status: TODO.** This repository deploys the SASH server and a read-only dashboard. It does not include adapters for the projects below. The existing [Lumine2 Windows client](https://github.com/LumineResearch/Lumine2/tree/main/client) remains the working capture and input path.
+## Lumine2 Desktop
 
-**当前状态：待实现。** 本仓库提供 SASH 服务和只读面板，尚未为下列项目实现适配器。目前可使用[上游 Lumine2 Windows 客户端](https://github.com/LumineResearch/Lumine2/tree/main/client)进行画面采集与输入执行。
+在同一台 Windows 电脑上运行 Lumine2 Desktop v1.1.5 时，选择「客户端」，进入「客户端配置」并选「手动地址」。IPv4 填 `127.0.0.1`，端口填部署时的 `--port`，默认是 `8000`。例如用 `--port 8012` 启动时填 `8012`。点击「测试连接」，通过后保存。 [Desktop v1.1.5](https://github.com/zaodonganqi/Lumine2-desktop/releases/tag/v1.1.5)
+
+Desktop 会检查 SASH 的 `/health`，再使用普通 HTTP 发送图像和重置会话。游戏选择、截图和键鼠操作由 Desktop 管理，Docker 管理页继续显示版本和 GPU 遥测。Desktop 网页界面默认使用 `8765`，Docker 管理页默认使用 `8013`。 [Desktop 连接实现](https://github.com/zaodonganqi/Lumine2-desktop/blob/407e24e34596f4aedd5a193ff8615d7abf9beeda/panel/app.py#L566-L580)
+
+On the same Windows machine, set Lumine2 Desktop v1.1.5 to **Client** mode. Open **Client settings**, select the manual address, and enter `127.0.0.1` with the Docker API port. The default is `8000`, or use `8012` if you started the deployment with `--port 8012`. Test the connection, then save it. The client uses the existing SASH HTTP routes. [Desktop client transport](https://github.com/zaodonganqi/Lumine2-desktop/blob/407e24e34596f4aedd5a193ff8615d7abf9beeda/client/lumine2_client/model/client.py)
+
+Desktop v1.1.5 的客户端代码已通过合成画面的 HTTP 推理和重置验收。该路径使用常规 JSON 图像请求，Desktop 会按服务端能力选择传输。 The v1.1.5 client also passed a synthetic-frame HTTP inference and reset against this Docker deployment. [实测 / Verification](verification.md)
+
+## Adapter TODO / 待接入工具
+
+The following adapters remain TODO. The official Lumine2 Windows client and Lumine2 Desktop already provide Windows capture and input. [Official Windows client](https://github.com/LumineResearch/Lumine2/tree/main/client)
 
 | Project / 项目 | First useful integration / 首个可行接入点 |
 | --- | --- |
