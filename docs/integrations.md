@@ -6,7 +6,11 @@
 
 Desktop 会检查 SASH 的 `/health`，再使用普通 HTTP 发送图像和重置会话。游戏选择、截图和键鼠操作由 Desktop 管理，Docker 管理页继续显示版本和 GPU 遥测。Desktop 网页界面默认使用 `8765`，Docker 管理页默认使用 `8013`。 [Desktop 连接实现](https://github.com/zaodonganqi/Lumine2-desktop/blob/407e24e34596f4aedd5a193ff8615d7abf9beeda/panel/app.py#L566-L580)
 
+Desktop 使用自己的 Windows 客户端环境和提示词目录，模型权重由 Docker 服务读取。如果希望在 Docker 面板里查看 Desktop 的规则，可以将部署的 `--rules-dir` 指向 Desktop 实际使用的 `client/prompts/games`。 [Desktop 运行目录](https://github.com/zaodonganqi/Lumine2-desktop/blob/407e24e34596f4aedd5a193ff8615d7abf9beeda/panel/app.py#L42-L59)
+
 On the same Windows machine, set Lumine2 Desktop v1.1.5 to **Client** mode. Open **Client settings**, select the manual address, and enter `127.0.0.1` with the Docker API port. The default is `8000`, or use `8012` if you started the deployment with `--port 8012`. Test the connection, then save it. The client uses the existing SASH HTTP routes. [Desktop client transport](https://github.com/zaodonganqi/Lumine2-desktop/blob/407e24e34596f4aedd5a193ff8615d7abf9beeda/client/lumine2_client/model/client.py)
+
+Desktop uses its own Windows client runtime and prompt directory. The Docker server uses the existing model checkpoint. To display the desktop prompts in the Docker dashboard, point `--rules-dir` to Desktop's `client/prompts/games` directory.
 
 Desktop v1.1.5 的客户端代码已通过合成画面的 HTTP 推理和重置验收。该路径使用常规 JSON 图像请求，Desktop 会按服务端能力选择传输。 The v1.1.5 client also passed a synthetic-frame HTTP inference and reset against this Docker deployment. [实测 / Verification](verification.md)
 
