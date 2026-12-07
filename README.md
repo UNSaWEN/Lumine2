@@ -8,59 +8,44 @@ Community Docker packaging for the Lumine2 SASH inference server. The OpenAI-com
 
 - On Linux `amd64`, use an NVIDIA GPU, Docker Engine, and Docker Compose 2.24.4 or later. [NVIDIA Container Toolkit installation](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 - On Windows 10/11, use an NVIDIA driver that supports CUDA in WSL2 and enable the WSL2 backend in Docker Desktop. [CUDA on WSL guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html)
-- Python 3.10+ and Git on the host. The server image supplies its own Python 3.13 environment.
+- Python 3.10+ on the host. Git is needed only for the clone and `git pull` route. The server image supplies its own Python 3.13 environment.
 - A Lumine2 checkpoint, either in a local directory or downloaded from Hugging Face. The host needs enough free disk space for the image, dependencies, weights, and caches.
 
-## Start
+## Windows: double-click to start
 
-Run these commands in PowerShell or a Linux shell.
+1. Start Docker Desktop with its WSL2 backend.
+2. [Download the deployment ZIP](https://github.com/UNSaWEN/Lumine2/archive/refs/heads/lumine2-deploy.zip) and extract it into a writable folder. A [Git clone](#command-line-alternative) works too.
+3. Double-click **`Lumine2-Deploy.bat`** in the extracted folder. Enter `L` to switch between Chinese and English.
+4. On the first start, choose a complete local checkpoint directory or download the official [Lumine2](https://huggingface.co/LumineResearch/Lumine2) / [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) model. The menu asks you to select a GPU only when several are available. Later starts reuse the saved setup and open the dashboard in your browser.
+
+Use the menu to check status, view the latest 100 server log lines, stop the service, or check and apply SASH updates. The menu asks before applying an update. The first start builds the pinned SASH image, checks GPU kernels, and verifies a test-frame inference. The API defaults to `http://127.0.0.1:8000/v1/chat/completions` and the dashboard defaults to `http://127.0.0.1:8013/`. Both ports bind to localhost.
+
+To update the **deployment menu and recipes**, extract the latest ZIP and copy its files over the same installation folder. Keep that folder's `.lumine2` directory. To rebuild the running service with the latest recipes and upstream SASH, reopen `Lumine2-Deploy.bat` and choose **Apply upstream SASH update**.
+
+This entry point was inspired by [zaodonganqi's original Lumine2 Desktop](https://github.com/zaodonganqi/Lumine2-desktop), which can also connect to the local Docker server through its manual client connection settings. [Connection guide](docs/integrations.md#lumine2-desktop)
+
+## Command-line alternative
+
+On Windows PowerShell or Linux, clone the deployment branch and run the same underlying commands:
 
 ```sh
 git clone --single-branch --branch lumine2-deploy https://github.com/UNSaWEN/Lumine2.git
 cd Lumine2
 python docker/deploy.py doctor
-```
-
-Use this command to mount a complete local checkpoint read-only.
-
-```sh
 python docker/deploy.py up --model-dir "PATH_TO_LUMINE2_CHECKPOINT" --panel
 ```
 
-Use this command to download and cache the official checkpoint in a Docker volume.
-
-```sh
-python docker/deploy.py up --model-repo LumineResearch/Lumine2 --panel
-```
-
-The first `up` builds the image from the SASH commit pinned in `upstream.lock.json`, checks GPU kernels, and verifies one test-frame inference. A successful start prints the client API URL and, if requested, the dashboard URL. `doctor` checks Docker and Compose before the first build. Container GPU access is checked during `up`.
-
-Set the client's `MODEL_API_URL` to `http://127.0.0.1:8000/v1/chat/completions`. Open `http://127.0.0.1:8013/` to view the dashboard. Use `--port` and `--panel-port` to change the localhost ports.
-
-Lumine2 Desktop, developed by zaodonganqi, can use this server through its manual connection settings. [Original project](https://github.com/zaodonganqi/Lumine2-desktop) · [Connection guide](docs/integrations.md#lumine2-desktop)
-
-With multiple GPUs, use `--gpu GPU-UUID` once for one GPU or twice for TP=2 on a supported matching pair. The dashboard shows prompts from the pinned upstream commit by default. Pass `--rules-dir "PATH_TO_LUMINE2/client/prompts/games"` to show your client's prompt files.
-
-If you already have a compatible local SASH image and want to avoid downloading its large dependencies again, use `up --runtime-image YOUR_EXISTING_SASH_IMAGE`. This opt-in build checks the installed dependency versions and copies the pinned SASH source into a new image. The normal build uses NVIDIA's CUDA image and the project's pinned packages.
-
-## Operate and update
+For a Hugging Face download, use `python docker/deploy.py up --model-repo LumineResearch/Lumine2 --panel` (or `LumineResearch/Lumine2-EN`). Add `--port` or `--panel-port` to change host ports. With multiple GPUs, pass `--gpu GPU-UUID` once for single-GPU service or twice for supported TP=2. The dashboard shows prompts from the pinned upstream source by default; `--rules-dir "PATH_TO_LUMINE2/client/prompts/games"` shows your own prompt files.
 
 ```sh
 python docker/deploy.py logs
-python docker/deploy.py logs --panel
 python docker/deploy.py stop
 python docker/deploy.py update --check
-```
-
-`up` reports new upstream SASH commits. Run the following commands when you want to update the deployment recipes and the running SASH server.
-
-```sh
 git pull --ff-only origin lumine2-deploy
-python docker/deploy.py update --check
 python docker/deploy.py update --apply
 ```
 
-`update --apply` requires an idle session. It builds the candidate image, checks GPU kernels, verifies inference after switching, and restores the previous server if verification fails. Updates retain a selected local runtime image. Use `update --apply --standard-build` for the default CUDA build or `update --apply --runtime-image IMAGE` to select a different local runtime.
+`git pull` updates the deployment files. `update --apply` builds a candidate with the updated recipes and SASH, verifies inference after switching, and restores the previous server if verification fails. The session must be idle. `up --runtime-image IMAGE` can reuse a compatible local SASH image and its dependencies. For a subsequent standard CUDA build, use `update --apply --standard-build`.
 
 The dashboard shows deployment details, SASH health, game prompts, and whole-GPU telemetry. It samples utilization, VRAM and power every 3 seconds and keeps about 2 minutes in memory. The readings include any game and other programs using the same GPU. Fields unavailable through the driver appear as unavailable. If the dashboard's default `python:3.13-slim` image cannot be downloaded, set `LUMINE_PANEL_IMAGE` to a cached image with Python 3.10 or later before running `up`.
 

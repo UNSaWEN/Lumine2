@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -30,6 +31,8 @@ UPSTREAM = "https://github.com/LumineResearch/Lumine2.git"
 UPSTREAM_API = "https://api.github.com/repos/LumineResearch/Lumine2"
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER_DIR = ROOT / "docker"
+STATE_DIR = ROOT / ".lumine2"
+DEFAULT_PROJECT = "lumine2-deploy"
 SOURCE_LABEL = "org.opencontainers.image.revision"
 PACKAGING_LABEL = "io.github.unsawen.lumine2-deploy.commit"
 DEFAULT_MODEL = "LumineResearch/Lumine2"
@@ -79,6 +82,8 @@ def upstream_head() -> tuple[str, str]:
 
 
 def local_head() -> str:
+    if not (ROOT / ".git").exists():
+        return archive_revision()
     status = run("git", "-C", str(ROOT), "status", "--porcelain", "--",
                  "docker", "panel", "upstream.lock.json", capture=True, timeout=15)
     if status:
@@ -88,6 +93,22 @@ def local_head() -> str:
     if not COMMIT.fullmatch(revision):
         raise DeployError("Could not determine the deployment commit")
     return revision
+
+
+def archive_revision() -> str:
+    recipe = [
+        ROOT / "upstream.lock.json", DOCKER_DIR / "Dockerfile",
+        *(DOCKER_DIR / name for name in COMPOSE_FILES),
+        DOCKER_DIR / "deploy.py", DOCKER_DIR / "preflight.py",
+        *(ROOT / "panel").glob("*.py"),
+    ]
+    if not (ROOT / "panel" / "__main__.py").is_file() or any(not path.is_file() for path in recipe):
+        raise DeployError("Extract the complete Lumine2 Deploy ZIP before building")
+    digest = hashlib.sha256()
+    for path in sorted(recipe):
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def locked_revision() -> str:
@@ -570,7 +591,7 @@ def update(project: Project, revision: str, *, runtime_image: str | None = None)
     sync_panel(project, new, old)
 
 
-def up(project: Project, args) -> None:
+def up(project: Project, args, *, choose_gpus: Callable[[list[dict]], list[str]] | None = None) -> None:
     old = project.current()
     if not old and project.containers():
         raise DeployError("This Compose project already exists; choose a different --project")
@@ -607,7 +628,11 @@ def up(project: Project, args) -> None:
         revision, packaging, runtime_image = locked_revision(), local_head(), args.runtime_image or ""
         with upstream_source(project, revision) as source:
             image = project.prepare(source, revision, packaging, runtime_image)
-    gpus = select_gpus(inspect_gpus(image), args.gpu or (old.gpus if old else []))
+    visible = inspect_gpus(image)
+    requested = args.gpu or (old.gpus if old else [])
+    if not requested and len(visible) > 1 and choose_gpus is not None:
+        requested = choose_gpus(visible)
+    gpus = select_gpus(visible, requested)
     transport = args.tp2_transport or (old.tp2_transport if old else "auto")
     allow_any = args.tp2_allow_any_pair
     if allow_any is None:
@@ -670,9 +695,9 @@ def doctor(project: Project, json_output: bool) -> None:
         print("GPU access and the checkpoint will be checked on first up.")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None, *, choose_gpus: Callable[[list[dict]], list[str]] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project", default="lumine2-deploy")
+    parser.add_argument("--project", default=DEFAULT_PROJECT)
     parser.add_argument("--state-dir", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     diagnose = commands.add_parser("doctor")
@@ -693,6 +718,7 @@ def main() -> int:
     launch.add_argument("--no-check-updates", action="store_true")
     logs = commands.add_parser("logs")
     logs.add_argument("--panel", action="store_true")
+    logs.add_argument("--once", action="store_true", help="Print recent logs and exit")
     commands.add_parser("stop")
     change = commands.add_parser("update")
     action = change.add_mutually_exclusive_group(required=True)
@@ -702,21 +728,22 @@ def main() -> int:
     build.add_argument("--runtime-image")
     build.add_argument("--standard-build", action="store_true")
     change.add_argument("--json", action="store_true", help="Machine-readable output for --check")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project):
         parser.error("--project must be a valid lowercase Docker Compose project name")
     if args.command == "update" and args.apply and args.json:
         parser.error("--json is for update --check")
     if args.command == "update" and args.check and (args.runtime_image is not None or args.standard_build):
         parser.error("Build options require update --apply")
-    directory = args.state_dir or (ROOT / ".lumine2" / args.project)
+    directory = args.state_dir or (STATE_DIR / args.project)
     project = Project(args.project, directory.resolve())
     try:
         if args.command == "logs":
             active = project.current()
             if not active:
                 raise DeployError("No deployment found; run up first")
-            project.compose(active, "logs", "--follow", "--tail", "100",
+            follow = () if args.once else ("--follow",)
+            project.compose(active, "logs", *follow, "--tail", "100",
                             "panel" if args.panel else "server", panel=args.panel)
             return 0
         with project.lock():
@@ -732,7 +759,7 @@ def main() -> int:
                         report_update(project)
                     except DeployError as exc:
                         print(f"Update check unavailable: {exc}", file=sys.stderr)
-                up(project, args)
+                up(project, args, choose_gpus=choose_gpus)
             elif args.command == "doctor":
                 doctor(project, args.json)
             else:

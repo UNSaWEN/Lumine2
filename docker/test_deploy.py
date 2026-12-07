@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from deploy import (
-    PACKAGING_LABEL, SOURCE_LABEL, Deployment, Project, require_free_port, require_idle,
+    COMPOSE_FILES,
+    PACKAGING_LABEL, SOURCE_LABEL, Deployment, Project, local_head, require_free_port, require_idle,
     smoke_frame, start, sync_panel, update, upstream_head,
 )
 from preflight import DeployError
@@ -26,6 +27,24 @@ class DeploymentTests(unittest.TestCase):
         revision = "a" * 40
         with patch("deploy.run", return_value=f"ref: refs/heads/trunk\tHEAD\n{revision}\tHEAD"):
             self.assertEqual(upstream_head(), ("trunk", revision))
+
+    def test_archive_packaging_version_tracks_files_without_git(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docker").mkdir()
+            (root / "panel").mkdir()
+            for file in ("Dockerfile", "deploy.py", "preflight.py", *COMPOSE_FILES):
+                (root / "docker" / file).write_text(file, encoding="utf-8")
+            (root / "panel" / "__main__.py").write_text("print('panel')", encoding="utf-8")
+            (root / "upstream.lock.json").write_text("{}", encoding="utf-8")
+            with patch("deploy.ROOT", root), patch("deploy.DOCKER_DIR", root / "docker"), patch("deploy.run") as run:
+                first = local_head()
+                self.assertRegex(first, "^[a-f0-9]{64}$")
+                (root / "README.md").write_text("new docs", encoding="utf-8")
+                self.assertEqual(local_head(), first)
+                (root / "docker" / "compose.yaml").write_text("new recipe", encoding="utf-8")
+                self.assertNotEqual(local_head(), first)
+            run.assert_not_called()
 
     def test_tp2_compose_binds_ordered_gpus_and_transport(self):
         with tempfile.TemporaryDirectory() as directory:
