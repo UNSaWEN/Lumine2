@@ -124,7 +124,8 @@ class DeploymentTests(unittest.TestCase):
         candidate = replace(self.candidate, panel=True)
         sync_panel(project, candidate, self.previous)
         attempted, fallback = project.compose.call_args_list
-        self.assertEqual(attempted.args, (candidate, "up", "-d", "--no-deps", "panel"))
+        self.assertEqual(attempted.args,
+                         (candidate, "up", "-d", "--no-deps", "--wait", "--wait-timeout", "25", "panel"))
         self.assertEqual(fallback.args, attempted.args)
         self.assertTrue(attempted.kwargs["telemetry"])
         self.assertNotIn("telemetry", fallback.kwargs)

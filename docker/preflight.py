@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import subprocess
 from collections import deque
 from pathlib import Path
@@ -49,6 +50,9 @@ def check_docker() -> dict[str, str]:
     compose_version = _run(["docker", "compose", "version", "--short"])
     if not docker_version or not compose_version:
         raise DeployError("Could not read Docker Engine or Compose version")
+    version = re.match(r"v?(\d+)\.(\d+)\.(\d+)", compose_version)
+    if not version or tuple(map(int, version.groups())) < (2, 24, 4):
+        raise DeployError(f"Docker Compose 2.24.4 or newer is required; found {compose_version}")
     return {
         "docker_version": docker_version,
         "compose_version": compose_version,

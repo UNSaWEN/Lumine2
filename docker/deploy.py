@@ -173,6 +173,7 @@ class Deployment:
     panel_port: int = 8013
     rules_dir: str = ""
     runtime_image: str = ""
+    panel_image: str = ""
 
     def environment(self) -> dict[str, str]:
         return {
@@ -295,6 +296,8 @@ class Project:
                 LUMINE_PANEL_STATE_DIR=str(self.status.parent),
                 LUMINE_PANEL_RULES_DIR=deployment.rules_dir or str(bundle / "rules"),
             )
+            if deployment.panel_image:
+                env["LUMINE_PANEL_IMAGE"] = deployment.panel_image
         return run("docker", "compose", "-p", self.name, *files, *args,
                    env=env, capture=capture)
 
@@ -444,7 +447,8 @@ def verify_image(port: int, prompt_path: Path) -> None:
 
 
 def server_changed(old: Deployment, new: Deployment) -> bool:
-    return replace(old, panel=new.panel, panel_port=new.panel_port, rules_dir=new.rules_dir) != new
+    return replace(old, panel=new.panel, panel_port=new.panel_port,
+                   rules_dir=new.rules_dir, panel_image=new.panel_image) != new
 
 
 def start(project: Project, new: Deployment, old: Deployment | None, prompt_path: Path, *, verify=False) -> None:
@@ -529,16 +533,19 @@ def sync_panel(project: Project, deployment: Deployment, old: Deployment | None)
             except DeployError as error:
                 print(f"Could not stop the dashboard: {error}", file=sys.stderr)
         return
+    flags = ("up", "-d", "--no-deps", "--wait", "--wait-timeout", "25", "panel")
     try:
-        project.compose(deployment, "up", "-d", "--no-deps", "panel", panel=True, telemetry=True)
+        project.compose(deployment, *flags, panel=True, telemetry=True)
     except DeployError as error:
         print(f"GPU telemetry startup failed: {error}. Trying the dashboard without GPU access.",
               file=sys.stderr)
         try:
-            project.compose(deployment, "up", "-d", "--no-deps", "panel", panel=True)
+            project.compose(deployment, *flags, panel=True)
         except DeployError as fallback:
-            print(f"Could not start the dashboard: {fallback}", file=sys.stderr)
-            return
+            raise DeployError(
+                f"Dashboard is not ready: {fallback}. SASH is running on port {deployment.port}; "
+                "inspect the panel with logs --panel."
+            ) from fallback
     print(f"Dashboard: http://127.0.0.1:{deployment.panel_port}/")
 
 
@@ -585,6 +592,7 @@ def up(project: Project, args) -> None:
     else:
         model_revision = model_ref(repo, args.model_revision or "main")
     panel = args.panel if args.panel is not None else bool(old and old.panel)
+    panel_image = os.environ.get("LUMINE_PANEL_IMAGE", old.panel_image if old else "")
     panel_port = checked_port(args.panel_port if args.panel_port is not None else (old.panel_port if old else 8013))
     if panel and panel_port == port:
         raise DeployError("Choose different host ports for SASH and the dashboard")
@@ -612,7 +620,7 @@ def up(project: Project, args) -> None:
         print("Available GPU memory is below the documented 16 GiB recommendation.", file=sys.stderr)
     new = Deployment(
         revision, image, [gpu["uuid"] for gpu in gpus], port, local, repo,
-        model_revision, transport, allow_any, packaging, panel, panel_port, rules_dir, runtime_image,
+        model_revision, transport, allow_any, packaging, panel, panel_port, rules_dir, runtime_image, panel_image,
     )
     if old and running and server_changed(old, new):
         require_idle(old.port)
@@ -621,8 +629,8 @@ def up(project: Project, args) -> None:
     start(project, new, old, project.bundle(new) / "default_prompt.txt",
           verify=not old or server_changed(old, new) or not running)
     refresh_status(project, new)
-    sync_panel(project, new, old)
     print(f"MODEL_API_URL=http://127.0.0.1:{port}/v1/chat/completions")
+    sync_panel(project, new, old)
 
 
 def checked_port(port: int) -> int:
