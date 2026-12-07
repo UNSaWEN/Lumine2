@@ -37,7 +37,7 @@ The first `up` builds the image from the SASH commit pinned in `upstream.lock.js
 
 Set the client's `MODEL_API_URL` to `http://127.0.0.1:8000/v1/chat/completions`. Open `http://127.0.0.1:8013/` to view the dashboard. Use `--port` and `--panel-port` to change the localhost ports.
 
-Lumine2 Desktop can use this server through its manual connection settings. [Lumine2 Desktop setup](docs/integrations.md#lumine2-desktop)
+Lumine2 Desktop, developed by zaodonganqi, can use this server through its manual connection settings. [Original project](https://github.com/zaodonganqi/Lumine2-desktop) · [Connection guide](docs/integrations.md#lumine2-desktop)
 
 With multiple GPUs, use `--gpu GPU-UUID` once for one GPU or twice for TP=2 on a supported matching pair. The dashboard shows prompts from the pinned upstream commit by default. Pass `--rules-dir "PATH_TO_LUMINE2/client/prompts/games"` to show your client's prompt files.
 

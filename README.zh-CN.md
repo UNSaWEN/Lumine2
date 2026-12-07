@@ -37,7 +37,7 @@ python docker/deploy.py up --model-repo LumineResearch/Lumine2 --panel
 
 将客户端的 `MODEL_API_URL` 设为 `http://127.0.0.1:8000/v1/chat/completions`，再打开 `http://127.0.0.1:8013/` 查看面板。用 `--port` 和 `--panel-port` 调整两个本地端口。
 
-Lumine2 Desktop 可以通过手动地址连接这个推理服务。 [桌面端接入方法](docs/integrations.md#lumine2-desktop)
+由 zaodonganqi 开发的 Lumine2 Desktop 可以通过手动地址连接这个推理服务。 [原项目](https://github.com/zaodonganqi/Lumine2-desktop) · [桌面端接入方法](docs/integrations.md#lumine2-desktop)
 
 有多张显卡时，用一个 `--gpu GPU-UUID` 指定单卡，或为支持的双卡组合传两次 `--gpu` 启用 TP=2。面板默认展示固定上游版本的提示词。用 `--rules-dir "客户端的 prompts/games 目录"` 可以直接查看自己的规则。
 

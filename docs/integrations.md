@@ -2,6 +2,8 @@
 
 ## Lumine2 Desktop
 
+Lumine2 Desktop 由 zaodonganqi 开发。 Lumine2 Desktop is developed by zaodonganqi. [原项目 / Original project](https://github.com/zaodonganqi/Lumine2-desktop)
+
 在同一台 Windows 电脑上运行 Lumine2 Desktop v1.1.5 时，选择「客户端」，进入「客户端配置」并选「手动地址」。IPv4 填 `127.0.0.1`，端口填部署时的 `--port`，默认是 `8000`。例如用 `--port 8012` 启动时填 `8012`。点击「测试连接」，通过后保存。 [Desktop v1.1.5](https://github.com/zaodonganqi/Lumine2-desktop/releases/tag/v1.1.5)
 
 Desktop 会检查 SASH 的 `/health`，再使用普通 HTTP 发送图像和重置会话。游戏选择、截图和键鼠操作由 Desktop 管理，Docker 管理页继续显示版本和 GPU 遥测。Desktop 网页界面默认使用 `8765`，Docker 管理页默认使用 `8013`。 [Desktop 连接实现](https://github.com/zaodonganqi/Lumine2-desktop/blob/407e24e34596f4aedd5a193ff8615d7abf9beeda/panel/app.py#L566-L580)
