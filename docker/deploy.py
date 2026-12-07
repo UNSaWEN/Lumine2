@@ -15,13 +15,15 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import ProxyHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
+from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 import zlib
 
@@ -32,22 +34,39 @@ UPSTREAM_API = "https://api.github.com/repos/LumineResearch/Lumine2"
 ROOT = Path(__file__).resolve().parents[1]
 DOCKER_DIR = ROOT / "docker"
 STATE_DIR = ROOT / ".lumine2"
+# Keep the existing Compose project and state directory across the public name change.
 DEFAULT_PROJECT = "lumine2-deploy"
 SOURCE_LABEL = "org.opencontainers.image.revision"
 PACKAGING_LABEL = "io.github.unsawen.lumine2-deploy.commit"
 DEFAULT_MODEL = "LumineResearch/Lumine2"
 COMMIT = re.compile(r"[0-9a-f]{40}")
-LOCAL_HTTP = build_opener(ProxyHandler({}))
+MAX_SOURCE_DOWNLOAD = 64 * 1024**2
+MAX_SOURCE_EXPANDED = 256 * 1024**2
+MAX_SOURCE_FILES = 10_000
+MAX_CLIENT_IMAGE = 10 * 1024**2
+WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])", re.IGNORECASE)
 COMPOSE_FILES = (
     "compose.yaml", "compose.local.yaml", "compose.tp2.yaml",
     "compose.panel.yaml", "compose.telemetry.yaml",
 )
+RECIPE_FILES = (
+    "Dockerfile", "deploy.py", "preflight.py", "guard/guarded_server.py", "guard/make_start.py",
+    *COMPOSE_FILES,
+)
 
 
 class ApiError(DeployError):
-    def __init__(self, port: int, path: str, error: HTTPError):
-        super().__init__(f"{path} on port {port}: {error}")
+    def __init__(self, operation: str, error: HTTPError):
+        super().__init__(f"{operation}: {error}")
         self.http_status = error.code
+
+
+class NoLocalRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+LOCAL_HTTP = build_opener(ProxyHandler({}), NoLocalRedirect())
 
 
 def run(*args: str, env=None, capture=False, timeout=None) -> str:
@@ -103,13 +122,12 @@ def local_head() -> str:
 
 def archive_revision() -> str:
     recipe = [
-        ROOT / "upstream.lock.json", DOCKER_DIR / "Dockerfile",
-        *(DOCKER_DIR / name for name in COMPOSE_FILES),
-        DOCKER_DIR / "deploy.py", DOCKER_DIR / "preflight.py",
+        ROOT / "upstream.lock.json",
+        *(DOCKER_DIR / name for name in RECIPE_FILES),
         *(ROOT / "panel").glob("*.py"),
     ]
     if not (ROOT / "panel" / "__main__.py").is_file() or any(not path.is_file() for path in recipe):
-        raise DeployError("Extract the complete Lumine2 Deploy ZIP before building")
+        raise DeployError("Extract the complete lumine2-docker-deploy ZIP before building")
     digest = hashlib.sha256()
     for path in sorted(recipe):
         digest.update(path.relative_to(ROOT).as_posix().encode("utf-8") + b"\0")
@@ -136,25 +154,58 @@ def upstream_source(project: Project, revision: str):
         try:
             request = upstream_request(f"{UPSTREAM_API}/zipball/{revision}")
             with urlopen(request, timeout=35) as response, archive.open("wb") as destination:
-                shutil.copyfileobj(response, destination)
+                remaining = MAX_SOURCE_DOWNLOAD
+                while chunk := response.read(1024**2):
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        raise DeployError("The upstream source download exceeds the size limit")
+                    destination.write(chunk)
             with ZipFile(archive) as source:
-                files = source.namelist()
-                roots = {PurePosixPath(name).parts[0] for name in files if name}
-                if len(roots) != 1:
-                    raise DeployError("The upstream source archive has an unexpected directory layout")
-                root = roots.pop()
-                identifier = root.rsplit("-", 1)[-1]
-                if len(identifier) < 7 or not revision.startswith(identifier):
-                    raise DeployError("The upstream source archive does not match the requested commit")
-                prefixes = (f"{root}/server/", f"{root}/client/prompts/games/")
-                source.extractall(directory, members=[name for name in files if name.startswith(prefixes)])
-        except (OSError, BadZipFile, ValueError) as error:
+                root = unpack_source(source, Path(directory), revision)
+        except (OSError, BadZipFile, ValueError, RuntimeError) as error:
             raise DeployError(f"Could not fetch SASH {revision[:12]}: {error}") from error
         yield Path(directory) / root
 
 
+def unpack_source(source: ZipFile, directory: Path, revision: str) -> str:
+    entries = source.infolist()
+    if len(entries) > MAX_SOURCE_FILES:
+        raise DeployError("The upstream source archive contains too many entries")
+    roots = {entry.filename.split("/", 1)[0] for entry in entries}
+    if len(roots) != 1:
+        raise DeployError("The upstream source archive has an unexpected directory layout")
+    root = roots.pop()
+    identifier = root.rsplit("-", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", root) or len(identifier) < 7 or not revision.startswith(identifier):
+        raise DeployError("The upstream source archive does not match the requested commit")
+    prefixes = (f"{root}/server/", f"{root}/client/prompts/games/")
+    remaining = MAX_SOURCE_EXPANDED
+    seen = set()
+    for entry in entries:
+        name = entry.filename
+        if entry.is_dir() or not name.startswith(prefixes):
+            continue
+        path = PurePosixPath(name)
+        key = name.casefold()
+        if (name != entry.orig_filename or name != path.as_posix()
+                or ".." in path.parts or "\\" in name or ":" in name
+                or key in seen or stat.S_ISLNK(entry.external_attr >> 16)
+                or any(part.endswith((".", " ")) or WINDOWS_DEVICE.fullmatch(part.split(".", 1)[0].rstrip())
+                       for part in path.parts)):
+            raise DeployError("The upstream source archive contains an unsupported file path")
+        remaining -= entry.file_size
+        if remaining < 0 or entry.file_size > MAX_SOURCE_DOWNLOAD:
+            raise DeployError("The upstream source archive exceeds the extraction size limit")
+        seen.add(key)
+        destination = directory.joinpath(*path.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with source.open(entry) as contents, destination.open("xb") as output:
+            shutil.copyfileobj(contents, output)
+    return root
+
+
 def upstream_request(url: str) -> Request:
-    return Request(url, headers={"User-Agent": "Lumine2-Deploy"})
+    return Request(url, headers={"User-Agent": "lumine2-docker-deploy"})
 
 
 def now() -> str:
@@ -259,7 +310,7 @@ class Project:
         required = ("pyproject.toml", "README.md", "LICENSE", "start.sh", "sash/assets/default_prompt.txt")
         if any(not (server / file).is_file() for file in required):
             raise DeployError("The upstream commit does not contain the SASH files needed to build and verify")
-        for name in ("Dockerfile", *COMPOSE_FILES):
+        for name in RECIPE_FILES:
             if not (DOCKER_DIR / name).is_file():
                 raise DeployError(f"Deployment checkout is missing docker/{name}")
         tag = f"{packaging[:12]}-{revision[:12]}"
@@ -329,13 +380,25 @@ class Project:
                    env=env, capture=capture)
 
     def read_update(self) -> dict:
-        return json.loads(self.update_file.read_text(encoding="utf-8")) if self.update_file.exists() else {}
+        try:
+            event = json.loads(self.update_file.read_text(encoding="utf-8"))
+            if not isinstance(event, dict):
+                raise ValueError("expected an object")
+            return event
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as error:
+            print(f"Could not read the upstream update record: {error}", file=sys.stderr)
+            return {"error": "Update record unavailable. Run update --check to refresh it."}
 
     def record_update(self, event: dict) -> None:
         write_json(self.update_file, event)
         if self.status.exists():
-            status = json.loads(self.status.read_text(encoding="utf-8"))
-            write_json(self.status, {**status, "update": event})
+            try:
+                status = json.loads(self.status.read_text(encoding="utf-8"))
+                write_json(self.status, {**status, "update": event})
+            except (OSError, ValueError, TypeError) as error:
+                print(f"Could not refresh dashboard update status: {error}", file=sys.stderr)
 
     def publish_status(self, deployment: Deployment) -> None:
         settings = {"tp_size": len(deployment.gpus), "tp2_transport": deployment.tp2_transport}
@@ -399,20 +462,26 @@ def configured_settings(config: dict) -> dict:
 
 def local_request(port: int, path: str, body=None, *, timeout=5) -> dict:
     data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Content-Type": "application/json"}
+    request_id = uuid4().hex if data is not None else None
+    if request_id:
+        headers["X-Evaluation-Request-Id"] = request_id
+    operation = f"{path} on port {port}"
+    if request_id:
+        operation += f" (request {request_id})"
     request = Request(
-        f"http://127.0.0.1:{port}{path}", data,
-        headers={"Content-Type": "application/json"},
+        f"http://127.0.0.1:{port}{path}", data, headers=headers,
     )
     try:
         with LOCAL_HTTP.open(request, timeout=timeout) as response:
             value = json.load(response)
     except HTTPError as exc:
         exc.close()
-        raise ApiError(port, path, exc) from exc
+        raise ApiError(operation, exc) from exc
     except (URLError, OSError, ValueError) as exc:
-        raise DeployError(f"{path} on port {port}: {exc}") from exc
+        raise DeployError(f"{operation}: {exc}") from exc
     if not isinstance(value, dict):
-        raise DeployError(f"{path} returned an unexpected response")
+        raise DeployError(f"{operation} returned an unexpected response")
     return value
 
 
@@ -459,9 +528,12 @@ def infer_frame(project: Project, active: Deployment, args: argparse.Namespace) 
     media_type = media_types.get(args.image.suffix.lower())
     if media_type is None:
         raise DeployError("Choose a JPEG or PNG for --image")
-    frame = args.image.read_bytes()
+    with args.image.open("rb") as image_file:
+        frame = image_file.read(MAX_CLIENT_IMAGE + 1)
     if not frame:
         raise DeployError("The image file is empty")
+    if len(frame) > MAX_CLIENT_IMAGE:
+        raise DeployError("Choose a JPEG or PNG of at most 10 MiB")
 
     if args.prompt_file is not None:
         prompt = args.prompt_file.read_text(encoding="utf-8-sig")
@@ -546,15 +618,15 @@ def verify_image(port: int, prompt_path: Path) -> None:
     require_idle(port)
     prompt = prompt_path.read_text(encoding="utf-8")
     system = prompt.replace("<thinking_mode>", "Instant").replace("<instruction>", "Observe the frame and wait.")
+    result = local_request(port, "/v1/chat/completions", {
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": smoke_frame()}}]},
+        ],
+        "action_only": True,
+        "max_tokens": 128,
+    }, timeout=90)
     try:
-        result = local_request(port, "/v1/chat/completions", {
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": smoke_frame()}}]},
-            ],
-            "action_only": True,
-            "max_tokens": 128,
-        }, timeout=90)
         choices = result.get("choices") or []
         content = choices[0]["message"]["content"] if choices else ""
         if (not isinstance(content, str) or not content.startswith("<|action_start|>")

@@ -1,6 +1,7 @@
 import base64
 from dataclasses import replace
 from contextlib import nullcontext
+import io
 import json
 from pathlib import Path
 import socket
@@ -8,11 +9,11 @@ import struct
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from zipfile import ZipFile
 
 from deploy import (
-    COMPOSE_FILES,
-    PACKAGING_LABEL, SOURCE_LABEL, Deployment, Project, local_head, require_free_port, require_idle,
-    smoke_frame, start, sync_panel, update, upstream_head,
+    PACKAGING_LABEL, RECIPE_FILES, SOURCE_LABEL, Deployment, Project, local_head, require_free_port, require_idle,
+    smoke_frame, start, sync_panel, unpack_source, update, upstream_head, verify_image,
 )
 from preflight import DeployError
 
@@ -33,8 +34,10 @@ class DeploymentTests(unittest.TestCase):
             root = Path(directory)
             (root / "docker").mkdir()
             (root / "panel").mkdir()
-            for file in ("Dockerfile", "deploy.py", "preflight.py", *COMPOSE_FILES):
-                (root / "docker" / file).write_text(file, encoding="utf-8")
+            for file in RECIPE_FILES:
+                recipe = root / "docker" / file
+                recipe.parent.mkdir(parents=True, exist_ok=True)
+                recipe.write_text(file, encoding="utf-8")
             (root / "panel" / "__main__.py").write_text("print('panel')", encoding="utf-8")
             (root / "upstream.lock.json").write_text("{}", encoding="utf-8")
             with patch("deploy.ROOT", root), patch("deploy.DOCKER_DIR", root / "docker"), patch("deploy.run") as run:
@@ -42,9 +45,37 @@ class DeploymentTests(unittest.TestCase):
                 self.assertRegex(first, "^[a-f0-9]{64}$")
                 (root / "README.md").write_text("new docs", encoding="utf-8")
                 self.assertEqual(local_head(), first)
-                (root / "docker" / "compose.yaml").write_text("new recipe", encoding="utf-8")
+                (root / "docker" / "guard" / "guarded_server.py").write_text("new guard", encoding="utf-8")
                 self.assertNotEqual(local_head(), first)
             run.assert_not_called()
+
+    def test_source_archive_extracts_only_the_needed_files_and_honors_budget(self):
+        archive = io.BytesIO()
+        root = "LumineResearch-Lumine2-aaaaaaa"
+        server = f"{root}/server/start.sh"
+        with ZipFile(archive, "w") as source:
+            source.writestr(server, "start")
+            source.writestr(f"{root}/README.md", "ignored")
+            source.writestr(f"{root}/client/prompts/games/test.txt", "prompt")
+        with tempfile.TemporaryDirectory() as directory, ZipFile(archive) as source:
+            target = Path(directory)
+            with patch("deploy.MAX_SOURCE_EXPANDED", 4):
+                with self.assertRaisesRegex(DeployError, "extraction size limit"):
+                    unpack_source(source, target, "a" * 40)
+            self.assertEqual(unpack_source(source, target, "a" * 40), root)
+            self.assertEqual((target / server).read_text(encoding="utf-8"), "start")
+            self.assertEqual((target / root / "client/prompts/games/test.txt").read_text(encoding="utf-8"), "prompt")
+            self.assertFalse((target / root / "README.md").exists())
+
+    def test_failed_smoke_request_does_not_reset_shared_session(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prompt = Path(directory) / "prompt.txt"
+            prompt.write_text("Observe", encoding="utf-8")
+            with patch("deploy.require_idle"), patch("deploy.local_request", side_effect=DeployError("busy")) as request:
+                with self.assertRaisesRegex(DeployError, "busy"):
+                    verify_image(8000, prompt)
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args[1], "/v1/chat/completions")
 
     def test_tp2_compose_binds_ordered_gpus_and_transport(self):
         with tempfile.TemporaryDirectory() as directory:

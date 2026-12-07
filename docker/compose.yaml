@@ -10,6 +10,7 @@ services:
     environment:
       MODEL_REPO: ${LUMINE_MODEL_REPO:-LumineResearch/Lumine2}
       MODEL_REVISION: ${LUMINE_MODEL_REVISION:-main}
+      LUMINE_PUBLISHED_PORT: ${LUMINE_PORT:-8000}
     volumes:
       - type: volume
         source: cache

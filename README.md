@@ -1,6 +1,6 @@
-# Lumine2 Deploy
+# lumine2-docker-deploy
 
-Community Docker packaging for the Lumine2 SASH inference server. The OpenAI-compatible API defaults to `127.0.0.1:8000` and the optional read-only dashboard defaults to `127.0.0.1:8013`. [Lumine2 upstream](https://github.com/LumineResearch/Lumine2)
+Community Docker packaging for the Lumine2 SASH inference server. The native HTTP API defaults to `127.0.0.1:8000` and the optional read-only dashboard defaults to `127.0.0.1:8013`. The API uses an OpenAI-style response envelope with SASH action tokens and a shared session. [Lumine2 upstream](https://github.com/LumineResearch/Lumine2)
 
 [简体中文](README.zh-CN.md) · [Machine CLI and integrations](docs/integrations.md)
 
@@ -14,13 +14,13 @@ Community Docker packaging for the Lumine2 SASH inference server. The OpenAI-com
 ## Windows: double-click to start
 
 1. Start Docker Desktop with its WSL2 backend.
-2. [Download the deployment ZIP](https://github.com/UNSaWEN/Lumine2/archive/refs/heads/lumine2-deploy.zip) and extract it into a writable folder. A [Git clone](#command-line-alternative) works too.
-3. Double-click **`Lumine2-Deploy.bat`** in the extracted folder. Enter `L` to switch between Chinese and English.
+2. [Download the deployment ZIP](https://github.com/UNSaWEN/Lumine2/archive/refs/heads/lumine2-docker-deploy.zip) and extract it into a writable folder. A [Git clone](#command-line-alternative) works too.
+3. Double-click **`lumine2-docker-deploy.bat`** in the extracted folder. Enter `L` to switch between Chinese and English.
 4. On the first start, choose a complete local checkpoint directory or download the official [Lumine2](https://huggingface.co/LumineResearch/Lumine2) / [Lumine2-EN](https://huggingface.co/LumineResearch/Lumine2-EN) model. The menu asks you to select a GPU only when several are available. Later starts reuse the saved setup and open the dashboard in your browser.
 
-Use the menu to check status, view the latest 100 server log lines, stop the service, or check and apply SASH updates. The menu asks before applying an update. The first start builds the pinned SASH image, checks GPU kernels, and verifies a test-frame inference. The API defaults to `http://127.0.0.1:8000/v1/chat/completions` and the dashboard defaults to `http://127.0.0.1:8013/`. Both ports bind to localhost.
+Use the menu to check status, view the latest 100 server log lines, stop the service, or check and apply SASH updates. The menu asks before applying an update. The first start builds the pinned SASH image, checks GPU kernels, and verifies a test-frame inference. Native clients and the CLI use `http://127.0.0.1:8000/v1/chat/completions`; the dashboard defaults to `http://127.0.0.1:8013/`. Both ports bind to localhost. Browser pages on another origin and requests using a custom host are not supported by this local API path.
 
-To update the **deployment menu and recipes**, extract the latest ZIP and copy its files over the same installation folder. Keep that folder's `.lumine2` directory. To rebuild the running service with the latest recipes and upstream SASH, reopen `Lumine2-Deploy.bat` and choose **Apply upstream SASH update**.
+To update the **deployment menu and recipes**, extract the latest ZIP and copy its files over the same installation folder. Keep that folder's `.lumine2` directory. To rebuild the running service with the latest recipes and upstream SASH, reopen `lumine2-docker-deploy.bat` and choose **Apply upstream SASH update**.
 
 This entry point was inspired by [zaodonganqi's original Lumine2 Desktop](https://github.com/zaodonganqi/Lumine2-desktop), which can also connect to the local Docker server through its manual client connection settings. [Connection guide](docs/integrations.md#lumine2-desktop)
 
@@ -29,7 +29,7 @@ This entry point was inspired by [zaodonganqi's original Lumine2 Desktop](https:
 On Windows PowerShell or Linux, clone the deployment branch and run the same underlying commands:
 
 ```sh
-git clone --single-branch --branch lumine2-deploy https://github.com/UNSaWEN/Lumine2.git
+git clone --single-branch --branch lumine2-docker-deploy https://github.com/UNSaWEN/Lumine2.git
 cd Lumine2
 python docker/deploy.py doctor
 python docker/deploy.py up --model-dir "PATH_TO_LUMINE2_CHECKPOINT" --panel
@@ -43,14 +43,16 @@ For scripts and agents, use `status --json`, `infer --image ... --instruction ..
 python docker/deploy.py logs
 python docker/deploy.py stop
 python docker/deploy.py update --check
-git pull --ff-only origin lumine2-deploy
+git pull --ff-only origin lumine2-docker-deploy
 python docker/deploy.py update --apply
 ```
 
 `git pull` updates the deployment files. `update --apply` builds a candidate with the updated recipes and SASH, verifies inference after switching, and restores the previous server if verification fails. The session must be idle. `up --runtime-image IMAGE` can reuse a compatible local SASH image and its dependencies. For a subsequent standard CUDA build, use `update --apply --standard-build`.
 
+The default Docker Compose project ID remains `lumine2-deploy`, so existing containers and saved deployment state stay under the same project. [CLI integration and session handoff](docs/integrations.md#cli)
+
 The dashboard shows deployment details, SASH health, game prompts, and whole-GPU telemetry. It samples utilization, VRAM and power every 3 seconds and keeps about 2 minutes in memory. The readings include any game and other programs using the same GPU. Fields unavailable through the driver appear as unavailable. If the dashboard's default `python:3.13-slim` image cannot be downloaded, set `LUMINE_PANEL_IMAGE` to a cached image with Python 3.10 or later before running `up`.
 
 ## Verification scope
 
-The runtime-reuse build, vision inference, and dashboard telemetry passed on one RTX 5090 under Docker Desktop with WSL2. A fresh standard-image build and physical TP=2 deployment are separate verification items. Ampere container validation follows upstream PR #24. [Verification notes](docs/verification.md) · [Ampere PR](https://github.com/LumineResearch/Lumine2/pull/24)
+The runtime-reuse build, synthetic vision inference, and dashboard telemetry passed on one RTX 5090 under Docker Desktop with WSL2. The Desktop client passed a protocol-only test; GUI capture and game input were not exercised. A fresh standard-image build and physical TP=2 deployment are separate verification items. Ampere container validation follows upstream PR #24. [Verification notes](docs/verification.md) · [Ampere PR](https://github.com/LumineResearch/Lumine2/pull/24)

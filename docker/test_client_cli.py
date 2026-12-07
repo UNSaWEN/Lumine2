@@ -64,7 +64,8 @@ class ClientCliTests(unittest.TestCase):
         (bundle / "default_prompt.txt").write_text("<thinking_mode>\n<instruction>", encoding="utf-8")
         image = self.directory / "scene.JPG"
         image.write_bytes(b"image")
-        response = {"choices": [{"message": {"content": "<|action_start|>0 0 0<|action_end|>"}}]}
+        action = "<|action_start|>" + "0 0 0<|action_sep|>" * 6 + "<|action_end|>"
+        response = {"choices": [{"message": {"content": action}}]}
         with patch("deploy.health", return_value={"reasoning": True}), patch("deploy.local_request", return_value=response) as request:
             code, result = self.call_cli("infer", "--image", str(image), "--instruction", "Observe", "--timeout", "12")
         self.assertEqual((code, result), (0, response))
@@ -89,6 +90,10 @@ class ClientCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(result["http_status"], 409)
         request.assert_called_once()
+        outgoing = request.call_args.args[0]
+        request_id = outgoing.get_header("X-evaluation-request-id")
+        self.assertRegex(request_id, "^[0-9a-f]{32}$")
+        self.assertIn(request_id, result["error"])
 
     def test_reset_is_an_explicit_command(self):
         self.project.save(self.active)

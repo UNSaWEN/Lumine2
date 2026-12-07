@@ -11,7 +11,7 @@ from preflight import DeployError
 
 MENUS = (
     """
-Lumine2 Deploy
+lumine2-docker-deploy
 1  启动或恢复部署
 2  打开管理页
 3  检查环境和服务状态
@@ -21,7 +21,7 @@ Lumine2 Deploy
 7  停止服务
 L  English    Q  退出""",
     """
-Lumine2 Deploy
+lumine2-docker-deploy
 1  Start or resume
 2  Open dashboard
 3  Check environment and service status

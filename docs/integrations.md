@@ -2,9 +2,9 @@
 
 ## CLI
 
-首次启动用 `up`。之后，`status`、`infer` 和 `reset` 通过保存的部署信息连接本机 SASH。指定项目时，把 `--project NAME` 放在子命令前。脚本可读取标准输出中的 JSON，并检查进程退出码。 [部署命令](../README.zh-CN.md#命令行方式)
+首次启动用 `up`。之后，`status`、`infer` 和 `reset` 通过保存的部署信息连接本机 SASH。指定项目时，把 `--project NAME` 放在子命令前。脚本可读取标准输出中的 JSON，并检查进程退出码。这是本机原生 HTTP/CLI 接入；其他来源的浏览器页面和自定义 Host 请求不受支持。 [部署命令](../README.zh-CN.md#命令行方式)
 
-Use `up` for the initial deployment. Then `status`, `infer` and `reset` use the saved deployment and the localhost SASH API. Put the optional `--project NAME` before the subcommand. Read JSON from stdout and check the process exit code. [Deployment commands](../README.md#command-line-alternative)
+Use `up` for the initial deployment. Then `status`, `infer` and `reset` use the saved deployment and the localhost SASH API. Put the optional `--project NAME` before the subcommand. Read JSON from stdout and check the process exit code. This is a native local HTTP/CLI integration; browser cross-origin calls and custom Host requests are not supported. [Deployment commands](../README.md#command-line-alternative)
 
 ```sh
 python docker/deploy.py status --json

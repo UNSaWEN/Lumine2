@@ -1,10 +1,13 @@
 """Focused tests for the read-only panel contract."""
 
 import json
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +20,8 @@ from panel.service import (  # noqa: E402
     parse_nvidia_smi,
     read_rules,
     render_rules_page,
+    make_handler,
+    valid_host_header,
 )
 
 
@@ -106,6 +111,41 @@ class PanelTests(unittest.TestCase):
         parsed = parse_nvidia_smi('GPU-A,"RTX, Sample", 0, 100, 1000, N/A, 300\n')
         self.assertEqual(parsed[0]["name"], "RTX, Sample")
         self.assertIsNone(parsed[0]["metrics"]["power_w"])
+
+    def test_host_header_accepts_local_names_and_only_panel_ports(self):
+        for host in ("localhost:8013", "127.0.0.1:8013", "[::1]:8013",
+                     "LOCALHOST:8123"):
+            with self.subTest(host=host):
+                self.assertTrue(valid_host_header(host, 8123))
+        for host in (None, "", "localhost", "localhost:8000", "example.test:8013", "127.0.0.2:8123",
+                     "host.example:8123",
+                     "localhost:8123/path", "localhost :8123", "[::1]:8000"):
+            with self.subTest(host=host):
+                self.assertFalse(valid_host_header(host, 8123))
+
+    def test_handler_rejects_nonlocal_host_before_status_read(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            dashboard = Dashboard(
+                state_path=root / "missing.json", rules_path=root / "rules",
+                health_url="http://server:8000/health", sampler=TelemetrySampler(enabled=False),
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(dashboard, panel_port=8123))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(dashboard, "status") as status:
+                    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+                    conn.request("GET", "/api/status", headers={"Host": "example.test:8123"})
+                    response = conn.getresponse()
+                    response.read()
+                    conn.close()
+                    self.assertEqual(response.status, 421)
+                    status.assert_not_called()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
 
 
 if __name__ == "__main__":

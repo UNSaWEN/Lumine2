@@ -9,6 +9,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -16,8 +17,9 @@ import subprocess
 import threading
 import time
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 
 QUERY = (
@@ -39,9 +41,18 @@ SETTING_TO_HEALTH = {
 MAX_STATE_BYTES = 128 * 1024
 MAX_RULE_BYTES = 64 * 1024
 MAX_RULES = 32
+INTERNAL_PANEL_PORT = 8013
 SAMPLE_INTERVAL_S = 3.0
 SAMPLE_COUNT = 40  # 2 minutes at 3 s per sample
 STALE_AFTER_S = 9.0
+
+
+class NoHealthRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+HEALTH_HTTP = build_opener(ProxyHandler({}), NoHealthRedirect())
 
 
 def utc_now() -> str:
@@ -96,15 +107,24 @@ class TelemetrySampler:
             if not devices:
                 raise ValueError("nvidia-smi returned no GPU rows")
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            error = f"GPU telemetry unavailable: {type(exc).__name__}"
+            if isinstance(exc, subprocess.CalledProcessError):
+                error += f" (exit {exc.returncode})"
             with self.lock:
-                self.last_error = f"GPU telemetry unavailable: {type(exc).__name__}"
+                changed = self.last_error != error
+                self.last_error = error
+            if changed:
+                logging.getLogger(__name__).warning("%s", error)
             return
         with self.lock:
+            recovered = self.last_error is not None
             self.samples.append({
                 "at": utc_now(), "tick": self.clock(),
                 "devices": {d["uuid"]: d for d in devices},
             })
             self.last_error = None
+        if recovered:
+            logging.getLogger(__name__).info("GPU telemetry recovered")
 
     def run_forever(self) -> None:
         while True:
@@ -204,7 +224,7 @@ def read_rules(root: Path) -> list[dict[str, str]]:
 
 def fetch_health(url: str) -> dict[str, Any]:
     try:
-        with urlopen(url, timeout=0.8) as response:
+        with HEALTH_HTTP.open(url, timeout=0.8) as response:
             data = response.read(128 * 1024 + 1)
         if len(data) > 128 * 1024:
             raise ValueError("health response is too large")
@@ -213,7 +233,10 @@ def fetch_health(url: str) -> dict[str, Any]:
             raise ValueError("health response must be an object")
         return {"reachable": True, "fields": {key: parsed[key] for key in HEALTH_KEYS if key in parsed}, "error": None}
     except (OSError, ValueError, TimeoutError) as exc:
-        return {"reachable": False, "fields": {}, "error": type(exc).__name__}
+        error = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+        if isinstance(exc, HTTPError):
+            exc.close()
+        return {"reachable": False, "fields": {}, "error": error}
 
 
 def compare_settings(settings: dict[str, Any], health: dict[str, Any]) -> list[dict[str, Any]]:
@@ -239,6 +262,8 @@ class Dashboard:
         self.rules_path = rules_path
         self.health_url = health_url
         self.sampler = sampler
+        self._last_health_error: str | None = None
+        self._last_state_error: str | None = None
 
     def status(self) -> dict[str, Any]:
         try:
@@ -247,7 +272,19 @@ class Dashboard:
         except (OSError, ValueError, UnicodeError) as exc:
             state = {}
             state_error = f"Deployment state unavailable: {type(exc).__name__}"
+        if state_error != self._last_state_error:
+            if state_error:
+                logging.getLogger(__name__).warning("%s", state_error)
+            elif self._last_state_error:
+                logging.getLogger(__name__).info("Deployment state recovered")
+            self._last_state_error = state_error
         health = fetch_health(self.health_url)
+        if health["error"] != self._last_health_error:
+            if health["error"]:
+                logging.getLogger(__name__).warning("SASH health unavailable: %s", health["error"])
+            elif self._last_health_error:
+                logging.getLogger(__name__).info("SASH health recovered")
+            self._last_health_error = health["error"]
         settings = state.get("settings") if isinstance(state.get("settings"), dict) else {}
         uuids = state.get("gpus") if isinstance(state.get("gpus"), list) else []
         uuids = [s for s in uuids if isinstance(s, str)][:2]
@@ -272,9 +309,28 @@ def render_rules_page(rules: list[dict[str, str]]) -> str:
     return PAGE_HEAD + '<main class="wrap"><a class="back" href="/">← 返回概览</a><h1>游戏规则</h1><p class="lead">只读展示当前挂载的文本规则。</p>' + cards + '</main></body></html>'
 
 
-def make_handler(dashboard: Dashboard):
+def valid_host_header(header: str | None, panel_port: int) -> bool:
+    """Accept only local dashboard names on the internal or published port."""
+    if not header or any(char.isspace() for char in header) or "/" in header or "@" in header:
+        return False
+    try:
+        parts = urlsplit("http://" + header)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return False
+    if not host or port not in {INTERNAL_PANEL_PORT, panel_port} or parts.path or parts.query or parts.fragment:
+        return False
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
+def make_handler(dashboard: Dashboard, *, panel_port: int = INTERNAL_PANEL_PORT):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            hosts = self.headers.get_all("Host", [])
+            if len(hosts) != 1 or not valid_host_header(hosts[0], panel_port):
+                logging.getLogger(__name__).warning("Rejected panel request with non-local Host header")
+                self.send_error(421, "Misdirected Request")
+                return
             path = urlsplit(self.path).path
             if path == "/":
                 self._send(PAGE, "text/html; charset=utf-8")
@@ -285,6 +341,7 @@ def make_handler(dashboard: Dashboard):
             elif path == "/api/rules":
                 self._send(json.dumps(dashboard.rules(), ensure_ascii=False), "application/json; charset=utf-8")
             else:
+                logging.getLogger(__name__).warning("Unknown panel route requested")
                 self.send_error(404)
 
         def _send(self, body: str, content_type: str):
@@ -300,34 +357,38 @@ def make_handler(dashboard: Dashboard):
             self.wfile.write(encoded)
 
         def log_message(self, fmt, *args):
-            return  # Container logs stay quiet during the 3-second refresh loop.
+            return  # Polling is quiet; rejection, route and backend transitions are logged above.
 
     return Handler
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     state_path = Path(os.environ.get("LUMINE_PANEL_STATE", "/status/status.json"))
     rules_path = Path(os.environ.get("LUMINE_PANEL_RULES", "/rules"))
     health_url = os.environ.get("LUMINE_PANEL_HEALTH_URL", "http://server:8000/health")
+    panel_port = int(os.environ.get("LUMINE_PANEL_PORT", str(INTERNAL_PANEL_PORT)))
+    if not 1 <= panel_port <= 65535:
+        raise ValueError("LUMINE_PANEL_PORT must be a TCP port")
     enabled = os.environ.get("LUMINE_PANEL_TELEMETRY", "1") != "0"
     sampler = TelemetrySampler(enabled=enabled)
     dashboard = Dashboard(state_path=state_path, rules_path=rules_path, health_url=health_url, sampler=sampler)
     if enabled:
         threading.Thread(target=sampler.run_forever, name="gpu-telemetry", daemon=True).start()
-    server = ThreadingHTTPServer(("0.0.0.0", 8013), make_handler(dashboard))
+    server = ThreadingHTTPServer(("0.0.0.0", INTERNAL_PANEL_PORT), make_handler(dashboard, panel_port=panel_port))
     server.daemon_threads = True
-    print("Lumine2 panel listening on 0.0.0.0:8013", flush=True)
+    logging.getLogger(__name__).info("lumine2-docker-deploy panel listening on port %s", INTERNAL_PANEL_PORT)
     try:
         server.serve_forever(poll_interval=0.5)
     finally:
         server.server_close()
 
 
-PAGE_HEAD = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumine2 · 部署面板</title><style>
+PAGE_HEAD = '''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>lumine2-docker-deploy · 部署面板</title><style>
 :root{color-scheme:dark;font-family:Inter,"Segoe UI",system-ui,sans-serif;background:#0b1220;color:#f0f5ff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0%,#183052 0,transparent 35%),#0b1220;min-height:100vh}.wrap{max-width:1240px;margin:auto;padding:38px 26px 72px}.top{display:flex;justify-content:space-between;align-items:center;gap:20px}.eyebrow{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:#8dabce;font-weight:700}h1{font-size:clamp(30px,4vw,52px);letter-spacing:-.045em;margin:7px 0 4px}h2{font-size:17px;margin:0 0 18px;letter-spacing:-.02em}.lead{color:#94a6c0;margin:5px 0 30px;font-size:15px}.pill{border:1px solid #294560;border-radius:999px;padding:9px 14px;color:#b9cee5;font-size:13px;white-space:nowrap}.pill.ok{color:#80e1b8;border-color:#267e67;background:#10382f}.pill.bad{color:#ffc3ac;border-color:#834234;background:#3a201e}.notice{margin:-10px 0 20px;padding:14px 18px;border-radius:13px;border:1px solid #8a5541;background:#38251f;color:#ffd1b7;font-size:14px}.notice.muted-notice{border-color:#3f5268;background:#18283a;color:#abc0d7}.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}.card{grid-column:span 6;background:linear-gradient(145deg,#16243a,#101c2e);border:1px solid #263a53;border-radius:20px;padding:23px 25px;box-shadow:0 12px 35px #0002}.wide{grid-column:span 12}.pair{display:flex;justify-content:space-between;gap:20px;padding:10px 0;border-top:1px solid #253850;font-size:14px}.pair span:first-child{color:#92a9c6}.pair span:last-child{text-align:right;overflow-wrap:anywhere}.good{color:#80e1b8}.warn{color:#ffd18d}.muted{color:#8ea2bc}.bad-text{color:#ff9e91}.gpu-title{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}.gpu-title h2{margin:0}.gpu-stack{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.gpu{background:#0c1a2c;border:1px solid #263a54;border-radius:16px;padding:17px}.gpu h3{font-size:15px;margin:0 0 4px}.gpu small{color:#879db9;overflow-wrap:anywhere}.bars{display:grid;gap:13px;margin-top:22px}.bar-line{display:flex;justify-content:space-between;font-size:12px;color:#a3bad4;margin-bottom:5px}.track{height:8px;background:#23374e;border-radius:9px;overflow:hidden}.fill{height:100%;border-radius:9px;background:linear-gradient(90deg,#5aaef0,#68e0ba)}.spark{display:block;width:100%;height:23px;margin-top:4px}.gpu-foot{color:#879db9;font-size:12px;margin-top:15px}.rule{background:#142238;border:1px solid #29415b;border-radius:16px;padding:20px 24px;margin:14px 0}.rule pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 ui-monospace,Consolas,monospace;color:#d3e0f3}.back{color:#8adacc;text-decoration:none;font-size:14px}.footer{color:#7d93ae;font-size:12px;margin-top:26px}@media(max-width:850px){.card{grid-column:span 12}.gpu-stack{grid-template-columns:1fr}}@media(max-width:560px){.wrap{padding:25px 15px 50px}.top{align-items:flex-start;flex-direction:column}.card{padding:18px}.pair{font-size:13px}}
 </style></head><body>'''
 
-PAGE = PAGE_HEAD + '''<main class="wrap"><div class="top"><div><div class="eyebrow">Local inference / deployment</div><h1>Lumine2 控制台</h1><p class="lead">部署状态、推理服务与 GPU 运行情况</p></div><div id="state-pill" class="pill">正在读取状态…</div></div><div id="drift-alert" class="notice" hidden></div><div class="grid"><section class="card"><h2>当前部署</h2><div id="deployment"></div></section><section class="card"><h2>推理服务</h2><div id="server"></div></section><section class="card wide"><div class="gpu-title"><h2>GPU 遥测</h2><span id="sample-age" class="muted"></span></div><div id="gpu"></div></section><section class="card"><h2>运行配置</h2><div id="settings"></div></section><section class="card"><h2>版本与规则</h2><div id="versions"></div><p><a class="back" href="/rules">查看游戏规则 →</a></p></section></div><p class="footer">本页面每 3 秒刷新。GPU 指标只读；服务健康检查不发送推理请求。</p></main><script>
+PAGE = PAGE_HEAD + '''<main class="wrap"><div class="top"><div><div class="eyebrow">Local inference / community deployment</div><h1>lumine2-docker-deploy</h1><p class="lead">部署状态、推理服务与 GPU 运行情况</p></div><div id="state-pill" class="pill">正在读取状态…</div></div><div id="drift-alert" class="notice" hidden></div><div class="grid"><section class="card"><h2>当前部署</h2><div id="deployment"></div></section><section class="card"><h2>推理服务</h2><div id="server"></div></section><section class="card wide"><div class="gpu-title"><h2>GPU 遥测</h2><span id="sample-age" class="muted"></span></div><div id="gpu"></div></section><section class="card"><h2>运行配置</h2><div id="settings"></div></section><section class="card"><h2>版本与规则</h2><div id="versions"></div><p><a class="back" href="/rules">查看游戏规则 →</a></p></section></div><p class="footer">本页面每 3 秒刷新。GPU 指标只读；服务健康检查不发送推理请求。</p></main><script>
 const $=id=>document.getElementById(id);const esc=s=>String(s??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const row=(k,v,cls='')=>`<div class="pair"><span>${esc(k)}</span><span class="${cls}">${esc(v)}</span></div>`;const fmt=(v,s='')=>v===null||v===undefined?'不可用':`${Math.round(v*10)/10}${s}`;
 function spark(points,total){const vals=(points||[]).map(p=>p.value).filter(Number.isFinite);if(vals.length<2)return '';const ceiling=Number.isFinite(total)&&total>0?total:Math.max(1,...vals);const xy=vals.map((v,i)=>`${(i/(vals.length-1)*100).toFixed(1)},${(22-Math.max(0,Math.min(1,v/ceiling))*20).toFixed(1)}`).join(' ');return `<svg class="spark" viewBox="0 0 100 23" preserveAspectRatio="none" aria-hidden="true"><polyline points="${xy}" fill="none" stroke="#71cbbd" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>`}
 function bar(label,value,total,suffix,peak,trend){const pct=Number.isFinite(value)&&Number.isFinite(total)&&total>0?Math.max(0,Math.min(100,value/total*100)):0;return `<div><div class="bar-line"><span>${esc(label)}</span><span>${esc(fmt(value,suffix))}${peak==null?'':` · 峰值 ${esc(fmt(peak,suffix))}`}</span></div><div class="track"><div class="fill" style="width:${pct}%"></div></div>${spark(trend,total)}</div>`}

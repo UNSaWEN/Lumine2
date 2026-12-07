@@ -1,5 +1,6 @@
 @echo off
 setlocal
+title lumine2-docker-deploy
 set "PYTHONUTF8=1"
 pushd "%~dp0"
 if errorlevel 1 goto bad_folder

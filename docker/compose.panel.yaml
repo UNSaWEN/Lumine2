@@ -4,6 +4,8 @@ services:
     init: true
     restart: unless-stopped
     read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     working_dir: /app
     entrypoint: ["python", "-B", "-m", "panel"]
     command: []
@@ -13,6 +15,7 @@ services:
       LUMINE_PANEL_STATE: /status/status.json
       LUMINE_PANEL_RULES: /rules
       LUMINE_PANEL_HEALTH_URL: http://server:8000/health
+      LUMINE_PANEL_PORT: ${LUMINE_PANEL_PORT:-8013}
       LUMINE_PANEL_TELEMETRY: "0"
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:

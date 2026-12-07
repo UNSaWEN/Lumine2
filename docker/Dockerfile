@@ -17,6 +17,8 @@ WORKDIR /opt/sash
 RUN rm -rf /opt/sash/sash
 COPY --from=upstream /pyproject.toml /README.md /LICENSE /start.sh ./
 COPY --from=upstream /sash ./sash
+COPY guard/ /opt/lumine2/guard/
+RUN python /opt/lumine2/guard/make_start.py start.sh guarded_start.sh
 RUN python - <<'PY'
 import importlib.metadata
 import tomllib
@@ -43,7 +45,7 @@ ENV HF_HOME=/cache/huggingface \
     TRITON_CACHE_DIR=/cache/triton \
     CUDA_CACHE_PATH=/cache/cuda \
     TMPDIR=/cache/tmp
-ENTRYPOINT ["bash", "start.sh"]
+ENTRYPOINT ["bash", "guarded_start.sh"]
 CMD ["--idle-reset-secs", "3600", "--log-file", "/dev/null"]
 
 FROM ${CUDA_BASE} AS final
@@ -77,6 +79,8 @@ RUN if ! command -v c++ >/dev/null || ! command -v curl >/dev/null \
 WORKDIR /opt/lumine2/server
 COPY --from=upstream /pyproject.toml /README.md /LICENSE /start.sh ./
 COPY --from=upstream /sash ./sash
+COPY guard/ /opt/lumine2/guard/
+RUN python /opt/lumine2/guard/make_start.py start.sh guarded_start.sh
 
 # Use the project's pinned dependencies and its portable Triton backends.
 # The Linux flash-attn and causal-conv1d extensions need lengthy GPU-specific builds.
@@ -129,5 +133,5 @@ ENV HF_HOME=/cache/huggingface \
     TMPDIR=/cache/tmp
 
 EXPOSE 8000
-ENTRYPOINT ["bash", "start.sh"]
+ENTRYPOINT ["bash", "guarded_start.sh"]
 CMD ["--idle-reset-secs", "3600", "--log-file", "/dev/null"]
