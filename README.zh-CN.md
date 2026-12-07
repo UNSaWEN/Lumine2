@@ -2,7 +2,7 @@
 
 Lumine2 Deploy 是 Lumine2 SASH 推理服务的社区 Docker 部署。API 默认监听 `127.0.0.1:8000`，可选的只读面板默认监听 `127.0.0.1:8013`。 [Lumine2 上游](https://github.com/LumineResearch/Lumine2)
 
-[English](README.md) · [第三方接入设想](docs/integrations.md)
+[English](README.md) · [机器命令行与第三方接入](docs/integrations.md)
 
 ## 环境要求
 
@@ -36,6 +36,8 @@ python docker/deploy.py up --model-dir "本地Lumine2权重目录" --panel
 ```
 
 从 Hugging Face 下载时，改用 `python docker/deploy.py up --model-repo LumineResearch/Lumine2 --panel`（英文版用 `LumineResearch/Lumine2-EN`）。用 `--port`、`--panel-port` 修改宿主端口；多卡时用一个 `--gpu GPU-UUID` 指定单卡，或给受支持的 TP=2 组合传两次。面板默认显示固定上游版本的提示词；`--rules-dir "客户端的 prompts/games 目录"` 可显示自己的规则。
+
+脚本和智能体可使用 `status --json`、`infer --image ... --instruction ... --json` 和 `reset --json`。 [CLI 示例与会话规则](docs/integrations.md#cli)
 
 ```sh
 python docker/deploy.py logs

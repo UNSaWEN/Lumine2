@@ -2,7 +2,7 @@
 
 Community Docker packaging for the Lumine2 SASH inference server. The OpenAI-compatible API defaults to `127.0.0.1:8000` and the optional read-only dashboard defaults to `127.0.0.1:8013`. [Lumine2 upstream](https://github.com/LumineResearch/Lumine2)
 
-[简体中文](README.zh-CN.md) · [Integration ideas](docs/integrations.md)
+[简体中文](README.zh-CN.md) · [Machine CLI and integrations](docs/integrations.md)
 
 ## Requirements
 
@@ -36,6 +36,8 @@ python docker/deploy.py up --model-dir "PATH_TO_LUMINE2_CHECKPOINT" --panel
 ```
 
 For a Hugging Face download, use `python docker/deploy.py up --model-repo LumineResearch/Lumine2 --panel` (or `LumineResearch/Lumine2-EN`). Add `--port` or `--panel-port` to change host ports. With multiple GPUs, pass `--gpu GPU-UUID` once for single-GPU service or twice for supported TP=2. The dashboard shows prompts from the pinned upstream source by default; `--rules-dir "PATH_TO_LUMINE2/client/prompts/games"` shows your own prompt files.
+
+For scripts and agents, use `status --json`, `infer --image ... --instruction ... --json`, and explicit `reset --json`. [Copyable CLI examples and session rules](docs/integrations.md#cli)
 
 ```sh
 python docker/deploy.py logs

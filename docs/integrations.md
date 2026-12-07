@@ -1,5 +1,28 @@
 # Client integration / 客户端接入
 
+## CLI
+
+首次启动用 `up`。之后，`status`、`infer` 和 `reset` 通过保存的部署信息连接本机 SASH。指定项目时，把 `--project NAME` 放在子命令前。脚本可读取标准输出中的 JSON，并检查进程退出码。 [部署命令](../README.zh-CN.md#命令行方式)
+
+Use `up` for the initial deployment. Then `status`, `infer` and `reset` use the saved deployment and the localhost SASH API. Put the optional `--project NAME` before the subcommand. Read JSON from stdout and check the process exit code. [Deployment commands](../README.md#command-line-alternative)
+
+```sh
+python docker/deploy.py status --json
+python docker/deploy.py infer --image frame.jpg --instruction "Move toward the yellow circle" --json
+```
+
+`status --json` 返回 `schema_version` 和 `state`。状态查询成功时退出码为 0，服务是否就绪由 `state` 判断，取值为 `unconfigured`、`unavailable` 或 `ready`。有部署记录时可读取 `api_url`、`deployment_revision` 和 `upstream_revision`。运行中的 SASH 还会提供 `health.busy` 和 `health.cached_turns`。
+
+`status --json` reports `schema_version` and a `state` of `unconfigured`, `unavailable`, or `ready`. Exit code 0 means the query succeeded. Inspect `state` for readiness. When a deployment is recorded, the output includes `api_url`, `deployment_revision`, and `upstream_revision`. A ready server also reports `health.busy` and `health.cached_turns`.
+
+`infer` 接受 JPEG 或 PNG。用 `--instruction` 套用随部署保存的 SASH 提示词模板，或用 `--prompt-file prompt.txt` 提供完整系统提示词。可用 `--timeout SECONDS` 设置超时。`infer --json` 返回原有 SASH 响应，从 `choices[0].message.content` 取得动作文本。调用方负责解析该文本并决定是否执行。 [上游动作解析器](https://github.com/LumineResearch/Lumine2/blob/7132939a518057f395e9ddc58a70b0a3c06b433b/client/lumine2_client/model/action_protocol.py)
+
+`infer` accepts a JPEG or PNG image. Choose `--instruction` to use the deployed SASH template or `--prompt-file prompt.txt` for a complete system prompt. Set `--timeout SECONDS` if needed. The JSON response contains the upstream text at `choices[0].message.content`. The caller parses it and decides whether to dispatch input. [Upstream action parser](https://github.com/LumineResearch/Lumine2/blob/7132939a518057f395e9ddc58a70b0a3c06b433b/client/lumine2_client/model/action_protocol.py)
+
+SASH 会话由控制器独占。在旧控制器退出后，可用 `python docker/deploy.py reset --json` 显式清除会话。推理或重置遇到冲突时退出码为 1，错误 JSON 包含 `http_status: 409`。推理超时后，先查 `status --json`，再由调用方决定如何继续。
+
+Use one controller per SASH instance. After the old controller exits, `python docker/deploy.py reset --json` clears the shared session. A conflict exits with code 1 and includes `http_status: 409` in JSON. After an inference timeout, use `status --json` to assess the session before issuing another frame.
+
 ## Lumine2 Desktop
 
 Lumine2 Desktop 由 zaodonganqi 开发。 Lumine2 Desktop is developed by zaodonganqi. [原项目 / Original project](https://github.com/zaodonganqi/Lumine2-desktop)

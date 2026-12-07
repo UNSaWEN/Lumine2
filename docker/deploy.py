@@ -19,7 +19,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 from zipfile import BadZipFile, ZipFile
@@ -42,6 +42,12 @@ COMPOSE_FILES = (
     "compose.yaml", "compose.local.yaml", "compose.tp2.yaml",
     "compose.panel.yaml", "compose.telemetry.yaml",
 )
+
+
+class ApiError(DeployError):
+    def __init__(self, port: int, path: str, error: HTTPError):
+        super().__init__(f"{path} on port {port}: {error}")
+        self.http_status = error.code
 
 
 def run(*args: str, env=None, capture=False, timeout=None) -> str:
@@ -400,6 +406,9 @@ def local_request(port: int, path: str, body=None, *, timeout=5) -> dict:
     try:
         with LOCAL_HTTP.open(request, timeout=timeout) as response:
             value = json.load(response)
+    except HTTPError as exc:
+        exc.close()
+        raise ApiError(port, path, exc) from exc
     except (URLError, OSError, ValueError) as exc:
         raise DeployError(f"{path} on port {port}: {exc}") from exc
     if not isinstance(value, dict):
@@ -412,6 +421,98 @@ def health(port: int) -> dict:
     if result.get("status") != "ok" or result.get("engine") != "sash":
         raise DeployError(f"Port {port} does not report a healthy SASH server")
     return result
+
+
+def client_status(active: Deployment | None) -> dict:
+    status = {
+        "schema_version": 1,
+        "state": "unconfigured",
+        "api_url": None,
+        "panel_url": None,
+        "upstream_revision": None,
+        "deployment_revision": None,
+        "health": None,
+        "error": None,
+    }
+    if active is None:
+        return status
+    status.update(
+        state="unavailable",
+        api_url=f"http://127.0.0.1:{active.port}/v1/chat/completions",
+        panel_url=f"http://127.0.0.1:{active.panel_port}/" if active.panel else None,
+        upstream_revision=active.revision,
+        deployment_revision=active.packaging_revision or None,
+    )
+    try:
+        result = health(active.port)
+    except DeployError as error:
+        status["error"] = str(error)
+    else:
+        fields = ("status", "engine", "busy", "cached_turns", "reasoning", "max_len", "tp_size",
+                  "action_window_frames", "reasoning_history_rounds", "force_thinking_steps")
+        status.update(state="ready", health={key: result.get(key) for key in fields})
+    return status
+
+
+def infer_frame(project: Project, active: Deployment, args: argparse.Namespace) -> tuple[dict, str]:
+    media_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+    media_type = media_types.get(args.image.suffix.lower())
+    if media_type is None:
+        raise DeployError("Choose a JPEG or PNG for --image")
+    frame = args.image.read_bytes()
+    if not frame:
+        raise DeployError("The image file is empty")
+
+    if args.prompt_file is not None:
+        prompt = args.prompt_file.read_text(encoding="utf-8-sig")
+        if not prompt.strip():
+            raise DeployError("The system prompt file is empty")
+    else:
+        if not args.instruction.strip():
+            raise DeployError("Provide a nonempty --instruction")
+        reasoning = health(active.port).get("reasoning")
+        if not isinstance(reasoning, bool):
+            raise DeployError("The SASH health response is missing its reasoning mode")
+        template = (project.bundle(active) / "default_prompt.txt").read_text(encoding="utf-8")
+        prompt = template.replace("<thinking_mode>", "Adaptive Thinking" if reasoning else "Instant")
+        prompt = prompt.replace("<instruction>", args.instruction)
+
+    image = f"data:{media_type};base64,{base64.b64encode(frame).decode('ascii')}"
+    result = local_request(active.port, "/v1/chat/completions", {
+        "messages": [
+            {"role": "system", "content": prompt},
+            {"role": "user", "content": [{"type": "image_url", "image_url": {"url": image}}]},
+        ],
+        "stream": False,
+        "max_tokens": 512,
+    }, timeout=args.timeout)
+    try:
+        content = result["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as error:
+        raise DeployError("SASH returned no message content") from error
+    if not isinstance(content, str) or not content:
+        raise DeployError("SASH returned no message content")
+    return result, content
+
+
+def client_command(project: Project, args: argparse.Namespace) -> None:
+    active = project.current()
+    if args.command == "status":
+        result = client_status(active)
+        summary = result["state"]
+        if result["api_url"]:
+            summary += f" {result['api_url']}"
+    elif active is None:
+        raise DeployError("No deployment found; run up first")
+    elif args.command == "infer":
+        result, summary = infer_frame(project, active, args)
+    else:
+        health(active.port)
+        result = local_request(active.port, "/reset", {})
+        if result.get("status") != "ok" or result.get("cached_turns") != 0:
+            raise DeployError("Could not clear the SASH session")
+        summary = "SASH session cleared."
+    print(json.dumps(result, ensure_ascii=True) if args.json else summary)
 
 
 def require_idle(port: int) -> None:
@@ -702,6 +803,16 @@ def main(argv: list[str] | None = None, *, choose_gpus: Callable[[list[dict]], l
     commands = parser.add_subparsers(dest="command", required=True)
     diagnose = commands.add_parser("doctor")
     diagnose.add_argument("--json", action="store_true")
+    status = commands.add_parser("status", help="Read the saved endpoint and live SASH health")
+    infer = commands.add_parser("infer", help="Send one local image to SASH")
+    infer.add_argument("--image", type=Path, required=True, help="JPEG or PNG file")
+    prompt = infer.add_mutually_exclusive_group(required=True)
+    prompt.add_argument("--instruction", help="Task for the deployed SASH prompt template")
+    prompt.add_argument("--prompt-file", type=Path, help="Complete SASH system prompt in UTF-8")
+    infer.add_argument("--timeout", type=float, default=90, help="Inference timeout in seconds")
+    reset = commands.add_parser("reset", help="Clear the shared SASH session")
+    for client_parser in (status, infer, reset):
+        client_parser.add_argument("--json", action="store_true", help="Print one machine-readable JSON value")
     launch = commands.add_parser("up")
     model = launch.add_mutually_exclusive_group()
     model.add_argument("--model-dir")
@@ -735,9 +846,14 @@ def main(argv: list[str] | None = None, *, choose_gpus: Callable[[list[dict]], l
         parser.error("--json is for update --check")
     if args.command == "update" and args.check and (args.runtime_image is not None or args.standard_build):
         parser.error("Build options require update --apply")
+    if args.command == "infer" and not 0 < args.timeout < float("inf"):
+        parser.error("--timeout must be a positive finite number of seconds")
     directory = args.state_dir or (STATE_DIR / args.project)
     project = Project(args.project, directory.resolve())
     try:
+        if args.command in ("status", "infer", "reset"):
+            client_command(project, args)
+            return 0
         if args.command == "logs":
             active = project.current()
             if not active:
@@ -772,7 +888,10 @@ def main(argv: list[str] | None = None, *, choose_gpus: Callable[[list[dict]], l
         return 130
     except (DeployError, OSError, ValueError) as exc:
         if getattr(args, "json", False):
-            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+            error = {"error": str(exc)}
+            if isinstance(exc, ApiError):
+                error["http_status"] = exc.http_status
+            print(json.dumps(error, ensure_ascii=True))
         else:
             print(f"Error: {exc}", file=sys.stderr)
         return 1
