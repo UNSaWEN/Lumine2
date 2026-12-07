@@ -1,0 +1,43 @@
+services:
+  panel:
+    image: ${LUMINE_PANEL_IMAGE:-python:3.13-slim}
+    init: true
+    restart: unless-stopped
+    read_only: true
+    working_dir: /app
+    entrypoint: ["python", "-B", "-m", "panel"]
+    command: []
+    ports:
+      - "127.0.0.1:${LUMINE_PANEL_PORT:-8013}:8013"
+    environment:
+      LUMINE_PANEL_STATE: /status/status.json
+      LUMINE_PANEL_RULES: /rules
+      LUMINE_PANEL_HEALTH_URL: http://server:8000/health
+      LUMINE_PANEL_TELEMETRY: "0"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - type: bind
+        source: ${LUMINE_PANEL_CODE:?Set LUMINE_PANEL_CODE to the panel package directory}
+        target: /app/panel
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LUMINE_PANEL_STATE_DIR:?Set LUMINE_PANEL_STATE_DIR to the deployment state directory}
+        target: /status
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LUMINE_PANEL_RULES_DIR:?Set LUMINE_PANEL_RULES_DIR to the rules directory}
+        target: /rules
+        read_only: true
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"

@@ -1,0 +1,12 @@
+services:
+  panel:
+    environment:
+      LUMINE_PANEL_TELEMETRY: "1"
+      NVIDIA_DRIVER_CAPABILITIES: utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
