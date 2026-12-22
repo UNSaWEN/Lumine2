@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 from deploy import (
     PACKAGING_LABEL, RECIPE_FILES, SOURCE_LABEL, Deployment, Project, local_head, require_free_port, require_idle,
-    smoke_frame, start, sync_panel, unpack_source, update, upstream_head, verify_image,
+    benchmark, smoke_frame, start, sync_panel, unpack_source, update, upstream_head, verify_image,
 )
 from preflight import DeployError
 
@@ -23,6 +23,19 @@ class DeploymentTests(unittest.TestCase):
         self.previous = Deployment("a" * 40, "image:old", ["GPU-one"], 8000, "/model", "", "")
         self.candidate = Deployment("b" * 40, "image:new", ["GPU-one", "GPU-two"],
                                     8000, "/model", "", "", "shm")
+
+    def test_benchmark_requires_stopped_server_and_uses_pinned_checkpoint(self):
+        project = Mock()
+        with self.assertRaisesRegex(DeployError, "Stop the server"):
+            benchmark(project, self.previous, audit_only=False)
+        project.compose.assert_not_called()
+        project.containers.return_value = ""
+        benchmark(project, self.previous, audit_only=False)
+        self.assertEqual(project.compose.call_args.args[-2:], ("sash.bench", "--smoke"))
+        cached = replace(self.previous, model_dir="", model_repo="org/name", model_revision="abc")
+        benchmark(project, cached, audit_only=True)
+        self.assertEqual(project.compose.call_args.args[-3:], (
+            "--audit-only", "--model-path", "/cache/huggingface/hub/models--org--name/snapshots/abc"))
 
     def test_default_branch_is_discovered(self):
         revision = "a" * 40

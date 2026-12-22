@@ -53,6 +53,12 @@ The default Docker Compose project ID remains `lumine2-deploy`, so existing cont
 
 The dashboard shows deployment details, SASH health, game prompts, and whole-GPU telemetry. It samples utilization, VRAM and power every 3 seconds and keeps about 2 minutes in memory. The readings include any game and other programs using the same GPU. Fields unavailable through the driver appear as unavailable. If the dashboard's default `python:3.13-slim` image cannot be downloaded, set `LUMINE_PANEL_IMAGE` to a cached image with Python 3.10 or later before running `up`.
 
+## Official benchmark
+
+When the session is idle, run `python docker/deploy.py stop`, then `python docker/deploy.py bench`. This runs the official `sash.bench --smoke` in a temporary container with the deployed GPUs and checkpoint. Add `--audit-only` to skip latency loops. Review PASS, WARN and FAIL in the report and run `python docker/deploy.py up` to resume service.
+
+The dashboard and `status --json` show the GPU reported by SASH. The dashboard checks its UUID against the selected devices. With TP=2 this identifies only the reporting rank's GPU. Older servers may omit the device fields.
+
 ## Verification scope
 
 The runtime-reuse build, synthetic vision inference, and dashboard telemetry passed on one RTX 5090 under Docker Desktop with WSL2. The Desktop client passed a protocol-only test; GUI capture and game input were not exercised. A fresh standard-image build and physical TP=2 deployment are separate verification items. Ampere container validation follows upstream PR #24. [Verification notes](docs/verification.md) · [Ampere PR](https://github.com/LumineResearch/Lumine2/pull/24)

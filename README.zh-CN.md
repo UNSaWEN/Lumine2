@@ -53,6 +53,12 @@ python docker/deploy.py update --apply
 
 面板展示部署信息、SASH 健康状态、游戏提示词和整卡指标。GPU 使用率、显存和功耗每 3 秒采样一次，在内存中保留约 2 分钟。整卡指标包含游戏及其他程序，驱动不提供的字段显示为不可用。若无法下载面板默认的 `python:3.13-slim` 镜像，可在运行 `up` 前将 `LUMINE_PANEL_IMAGE` 设为含 Python 3.10 或更高版本的本地镜像。
 
+## 官方基准测试
+
+在空闲时执行 `python docker/deploy.py stop`，再运行 `python docker/deploy.py bench`。它在临时容器中使用已部署的 GPU 和权重执行官方 `sash.bench --smoke`。加 `--audit-only` 可跳过延迟测试。查看报告中的 PASS、WARN 和 FAIL，结束后用 `python docker/deploy.py up` 恢复服务。
+
+面板和 `status --json` 显示 SASH 报告的推理 GPU。面板按 UUID 核对它是否属于所选设备。双卡模式下，该字段只标识服务进程报告的那张卡。旧版服务缺少字段时显示未知。
+
 ## 已验证范围
 
 已在 Docker Desktop／WSL2 的 RTX 5090 上验证复用运行镜像构建、合成画面推理和管理页遥测。Desktop 客户端仅通过协议层测试，未验证 GUI 截图和游戏输入。标准镜像全新构建和实体双卡 TP=2 单列验收。Ampere 容器验证在上游 #24 合并后进行。 [实测记录](docs/verification.md) · [Ampere PR](https://github.com/LumineResearch/Lumine2/pull/24)

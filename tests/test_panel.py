@@ -101,6 +101,12 @@ class PanelTests(unittest.TestCase):
             }):
                 result = dashboard.status()
             self.assertEqual(result["deployment"]["deployment_revision"], "v1")
+            self.assertIsNone(result["gpu_match"])
+            for reported, expected in (("GPU-b", True), ("GPU-C", False)):
+                with patch("panel.service.fetch_health", return_value={
+                    "reachable": True, "fields": {"gpu_uuid": reported}, "error": None,
+                }):
+                    self.assertIs(dashboard.status()["gpu_match"], expected)
             self.assertEqual(len(result["setting_checks"]), 2)
             self.assertTrue(all(item["matches"] for item in result["setting_checks"]))
             self.assertEqual([item["setting"] for item in compare_settings(

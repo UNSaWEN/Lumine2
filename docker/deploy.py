@@ -518,6 +518,7 @@ def client_status(active: Deployment | None) -> dict:
         status["error"] = str(error)
     else:
         fields = ("status", "engine", "busy", "cached_turns", "reasoning", "max_len", "tp_size",
+                  "gpu", "gpu_uuid", "gpu_device_index", "gpu_pci_address",
                   "action_window_frames", "reasoning_history_rounds", "force_thinking_steps")
         status.update(state="ready", health={key: result.get(key) for key in fields})
     return status
@@ -712,6 +713,18 @@ def check_gpu_kernels(project: Project, deployment: Deployment) -> None:
                     "server", "-m", "sash.check_install", "--smoke")
 
 
+def benchmark(project: Project, deployment: Deployment, *, audit_only: bool) -> None:
+    if project.containers(running=True):
+        raise DeployError("The benchmark loads another model. Stop the server first with stop.")
+    options = ["--audit-only" if audit_only else "--smoke"]
+    if not deployment.model_dir:
+        repo = deployment.model_repo.replace("/", "--")
+        options += ["--model-path", f"/cache/huggingface/hub/models--{repo}/snapshots/{deployment.model_revision}"]
+    print("Running the official SASH benchmark with the saved checkpoint and GPU selection.", file=sys.stderr)
+    project.compose(deployment, "run", "--rm", "--no-deps", "-T", "--pull", "never",
+                    "--entrypoint", "python", "server", "-m", "sash.bench", *options)
+
+
 def refresh_status(project: Project, deployment: Deployment) -> None:
     try:
         project.publish_status(deployment)
@@ -757,7 +770,8 @@ def update(project: Project, revision: str, *, runtime_image: str | None = None)
     with upstream_source(project, revision) as source:
         image = project.prepare(source, revision, packaging, runtime_image)
     new = replace(old, revision=revision, packaging_revision=packaging, image=image,
-                  runtime_image=runtime_image)
+                  runtime_image=image if runtime_image == old.image else runtime_image,
+                  panel_image=image if old.panel_image == old.image else old.panel_image)
     check_gpu_kernels(project, new)
     start(project, new, old, project.bundle(new) / "default_prompt.txt", verify=True)
     refresh_status(project, new)
@@ -903,6 +917,8 @@ def main(argv: list[str] | None = None, *, choose_gpus: Callable[[list[dict]], l
     logs.add_argument("--panel", action="store_true")
     logs.add_argument("--once", action="store_true", help="Print recent logs and exit")
     commands.add_parser("stop")
+    bench = commands.add_parser("bench", help="Run the official SASH smoke suite with the server stopped")
+    bench.add_argument("--audit-only", action="store_true", help="Skip latency loops")
     change = commands.add_parser("update")
     action = change.add_mutually_exclusive_group(required=True)
     action.add_argument("--check", action="store_true")
@@ -954,6 +970,9 @@ def main(argv: list[str] | None = None, *, choose_gpus: Callable[[list[dict]], l
                 active = project.current()
                 if not active:
                     raise DeployError("No deployment found; run up first")
+                if args.command == "bench":
+                    benchmark(project, active, audit_only=args.audit_only)
+                    return 0
                 project.compose(active, "stop", panel=active.panel)
                 refresh_status(project, active)
     except KeyboardInterrupt:
